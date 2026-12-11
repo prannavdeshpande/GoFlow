@@ -175,6 +175,11 @@ func (s *Server) deleteJob(c *gin.Context) {
 			c.JSON(http.StatusNotFound, ErrorResponse{Error: "job not found"})
 			return
 		}
+		if dbErr != nil {
+			log.Printf("ERROR deleteJob lookup: %v", dbErr)
+			c.JSON(http.StatusInternalServerError, ErrorResponse{Error: "failed to cancel job"})
+			return
+		}
 		c.JSON(http.StatusConflict, ErrorResponse{
 			Error: fmt.Sprintf("cannot cancel job with status '%s'", existing.Status),
 		})

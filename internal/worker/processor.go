@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -136,24 +137,31 @@ func (p *Processor) handleEmailBatch(ctx context.Context, task *asynq.Task) erro
 		return fmt.Errorf("decode task payload: %w", err)
 	}
 
-	job, err := db.GetJobByID(ctx, p.db, payload.JobID)
-	if err != nil {
-		return err
-	}
-
+	// Read-only: if this fails the job is still pending and asynq may retry.
 	recipients, err := db.GetJobRecipientsByJobID(ctx, p.db, payload.JobID)
 	if err != nil {
 		return err
 	}
-	if len(recipients) == 0 {
-		msg := "no recipients found"
-		_, _ = db.UpdateJobStatus(ctx, p.db, job.ID, "failed", &msg)
+
+	// Atomically move pending -> processing. Nothing with side effects
+	// (emails, status writes, webhooks) happens before this succeeds.
+	job, err := db.ClaimJob(ctx, p.db, payload.JobID)
+	if errors.Is(err, db.ErrJobNotClaimable) {
+		// Cancelled, already claimed by another worker, finished, or missing.
+		// Retrying cannot change that, so acknowledge the task.
+		log.Printf("INFO  skipping job_id=%s: not pending", payload.JobID)
 		return nil
 	}
-
-	processing := "processing"
-	if _, err := db.UpdateJobStatus(ctx, p.db, job.ID, processing, nil); err != nil {
+	if err != nil {
 		return err
+	}
+
+	if len(recipients) == 0 {
+		msg := "no recipients found"
+		if _, err := db.UpdateJobStatus(ctx, p.db, job.ID, "failed", &msg); err != nil {
+			return err
+		}
+		return nil
 	}
 
 	anyFailed := false
